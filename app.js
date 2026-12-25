@@ -23,7 +23,7 @@ const PADRAO = { crianca: '', irmao: '', tio: '', meta: 150, taxaDebito: 1.37, t
 let user = null, pai = false, aba = 'inicio', unsubs = [];
 let dados = { produtos: [], vendas: [], figurinhas: [], encomendas: [], acertos: [] }, cfg = { ...PADRAO };
 let f = {}; // campos digitados
-let cat = 'camisa', sel = null, desc = 0, pag = 'Pix', editando = null, aviso = '';
+let cat = 'camisa', sacola = {}, desc = 0, formas = ['Pix'], misto = false, editando = null, aviso = '';
 let som = localStorage.getItem('som') !== 'nao';
 
 // ---------- utilidades ----------
@@ -36,7 +36,19 @@ const dia = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 6
 const br = (s) => s ? s.split('-').reverse().slice(0, 2).join('/') : '';
 const zap = (t) => 'https://wa.me/?text=' + encodeURIComponent(t);
 const soma = (l, fn) => cent(l.reduce((t, x) => t + fn(x), 0));
-const lucroDe = (v) => v.total - v.taxa - v.custo;
+const FORMAS = ['Dinheiro', 'Pix', 'Débito', 'Crédito', 'Fiado'];
+// vendas antigas (um item, uma forma) são lidas no mesmo formato das novas
+const itensDe = (v) => v.itens || [{ produtoId: v.produtoId, nome: v.nome, tipo: v.tipo, custo: v.custo, preco: cent(v.total + (v.desconto || 0)), qtd: 1 }];
+const pagsDe = (v) => v.pagamentos || [{ como: v.pag, valor: v.total }];
+const devendo = (v) => soma(pagsDe(v).filter((x) => x.como === 'Fiado'), (x) => x.valor);
+const listaItens = (v) => itensDe(v).map((i) => `${i.qtd}x ${i.nome}`).join(', ');
+const taxaDe = (como, valor) => cent(valor * (como === 'Débito' ? cfg.taxaDebito : como === 'Crédito' ? cfg.taxaCredito : 0) / 100);
+const lucroDe = (v) => v.total - v.taxa - soma(itensDe(v), (i) => i.custo * i.qtd);
+// lucro de um tipo: desconto e taxa são divididos pelo valor de cada item
+function lucroTipo(v, tipo) {
+  const itens = itensDe(v), bruto = soma(itens, (i) => i.preco * i.qtd) || 1;
+  return itens.filter((i) => i.tipo === tipo).reduce((t, i) => t + (v.total - v.taxa) * (i.preco * i.qtd / bruto) - i.custo * i.qtd, 0);
+}
 const nomeTio = () => cfg.tio ? 'tio ' + cfg.tio : 'fornecedor';
 const falha = (e) => { console.error(e); alert('Não consegui salvar. Confira a internet e as regras do Firebase.'); };
 const gravar = (p) => { p.catch(falha); }; // sem await: funciona sem sinal
@@ -46,6 +58,7 @@ onAuthStateChanged(auth, (u) => {
   unsubs.forEach((x) => x()); unsubs = [];
   dados = { produtos: [], vendas: [], figurinhas: [], encomendas: [], acertos: [] }; cfg = { ...PADRAO }; f = {}; aba = 'inicio';
   $('#festa').innerHTML = '';
+  sacola = {}; desc = 0; formas = ['Pix']; misto = false;
   user = u;
   pai = !!u && Object.hasOwn(PAIS, u.uid);
   if (u && (pai || u.uid === FILHA)) ouvir();
@@ -84,11 +97,13 @@ function situacaoFiado(v) {
   return v.quando < hoje ? 'atrasado' : v.quando === hoje ? 'hoje' : v.quando === amanha ? 'amanha' : 'depois';
 }
 function msgFiado(v) {
-  const s = situacaoFiado(v);
-  const oi = `Oi, ${v.quem}! Aqui é a ${cfg.crianca || 'dona da lojinha'}, da A.MAR 🐢 `;
-  if (s === 'atrasado') return oi + `Passando com carinho pra lembrar que o pagamento de ${R(v.total)} era no dia ${br(v.quando)}. Você consegue me pagar hoje, por favor? 🥰 Muito obrigada! 💖`;
-  if (s === 'hoje') return oi + `Hoje é o dia que a gente combinou, de ${R(v.total)}. Pode me mandar, por favor? Obrigada! 💖`;
-  return oi + `Só pra lembrar: a gente combinou ${R(v.total)} no dia ${br(v.quando)}. Obrigada por comprar comigo! ⭐`;
+  const s = situacaoFiado(v), falta = devendo(v), pago = cent(v.total - falta);
+  const itens = itensDe(v).map((i) => `• ${i.qtd}x ${i.nome}: ${R(i.preco * i.qtd)}${i.qtd > 1 ? ` (${R(i.preco)} cada)` : ''}`).join('\n');
+  const conta = [v.desconto > 0 ? `Desconto: ${R(v.desconto)}` : '', `Total: ${R(v.total)}`, pago > 0 ? `Já pago: ${R(pago)}\nFalta: ${R(falta)}` : ''].filter(Boolean).join('\n');
+  const oi = `Oi, ${v.quem}! Aqui é a ${cfg.crianca || 'dona da lojinha'}, da A.MAR 🐢\n\nSua compra do dia ${br(v.data)}:\n${itens}\n${conta}\n\n`;
+  if (s === 'atrasado') return oi + `Passando com carinho pra lembrar que o pagamento de ${R(falta)} era no dia ${br(v.quando)}. Você consegue me pagar hoje, por favor? 🥰 Muito obrigada! 💖`;
+  if (s === 'hoje') return oi + `Hoje é o dia que a gente combinou, de ${R(falta)}. Pode me mandar, por favor? Obrigada! 💖`;
+  return oi + `Só pra lembrar: a gente combinou ${R(falta)} no dia ${br(v.quando)}. Obrigada por comprar comigo! ⭐`;
 }
 const fiados = () => dados.vendas.filter((v) => v.pag === 'Fiado').sort((a, b) => a.quando.localeCompare(b.quando));
 
@@ -102,21 +117,31 @@ const telas = {
     <div class="card"><div class="linha"><b>Meta de hoje</b><b>${R(hoje)} de ${R(cfg.meta)}</b></div><div class="barra"><div style="width:${Math.min(100, hoje / (cfg.meta || 1) * 100)}%"></div></div></div>
     ${botao('ir', 'Fazer uma venda', 'grande', 'vender')}
     <div class="surpresa"><b>?</b>Venda pra descobrir a próxima surpresa!</div>
-    ${lembretes.map((v) => `<button class="lembrete" data-a="ir" data-id="cofrinho"><span>${rot[situacaoFiado(v)]} ${esc(v.quem)} (${R(v.total)})</span><span class="alerta">Ver</span></button>`).join('')}`;
+    ${lembretes.map((v) => `<button class="lembrete" data-a="ir" data-id="cofrinho"><span>${rot[situacaoFiado(v)]} ${esc(v.quem)} (${R(devendo(v))})</span><span class="alerta">Ver</span></button>`).join('')}`;
   },
 
   vender() {
+    for (const id of Object.keys(sacola)) {
+      const p = dados.produtos.find((x) => x.id === id);
+      sacola[id] = Math.min(sacola[id], p?.qtd ?? 0);
+      if (sacola[id] < 1) delete sacola[id];
+    }
     const vit = produtosOrd().filter((p) => p.tipo === cat && p.qtd > 0);
-    if (!vit.some((p) => p.id === sel)) sel = vit[0]?.id ?? null;
+    const itens = itensSacola();
     return `<h2>1. O que vendeu?</h2>
     <div class="opcoes">${botao('cat', 'Camisas', cat === 'camisa' ? 'on' : '', 'camisa')}${botao('cat', 'Chaveiros', cat === 'chaveiro' ? 'on' : '', 'chaveiro')}</div>
-    ${vit.map((p) => `<button class="item ${p.id === sel ? 'on' : ''}" data-a="sel" data-id="${p.id}">${foto(p)}<span class="cresce">${esc(p.nome)}<br><small>tem ${p.qtd}</small></span><b>${R(p.preco)}</b></button>`).join('') || '<p>Nada no estoque aqui. Veja a aba Produtos.</p>'}
+    ${vit.map((p) => `<div class="item ${sacola[p.id] ? 'on' : ''}">${foto(p)}<span class="cresce">${esc(p.nome)}<br><small>${R(p.preco)} · tem ${p.qtd}</small></span>
+      ${sacola[p.id] ? `<button data-a="tira" data-id="${p.id}" aria-label="Tirar um">−</button><b>${sacola[p.id]}</b>` : ''}<button data-a="poe" data-id="${p.id}" aria-label="Colocar um">+</button></div>`).join('') || '<p>Nada no estoque aqui. Veja a aba Produtos.</p>'}
+    ${itens.length ? `<div class="card azul"><b>🛍️ Sacola</b>${itens.map((i) => `<div class="linha"><span class="cresce">${i.qtd}x ${esc(i.nome)}</span><b>${R(i.preco * i.qtd)}</b></div>`).join('')}${botao('esvaziar', 'Limpar sacola', 'mini')}</div>` : ''}
     <h2>2. Teve desconto?</h2>
     <div class="opcoes">${[0, 2, 5, 10].map((d) => botao('desc', d ? '-R$ ' + d : 'Não', !f.outro && desc === d ? 'on' : '', d)).join('')}</div>
     ${campo('outro', 'Outro desconto (R$)', 'text', 'inputmode="decimal"')}
     <h2>3. Como pagou?</h2>
-    <div class="opcoes">${['Dinheiro', 'Pix', 'Débito', 'Crédito', 'Fiado'].map((g) => botao('pag', g, pag === g ? 'on' : '', g)).join('')}</div>
-    ${pag === 'Fiado' ? campo('quem', 'Quem vai pagar depois? (só conhecidos)') + campo('quando', 'Vai pagar em que dia?', 'date') : ''}
+    ${botao('misto', misto ? '✔ Pagando de várias formas' : 'Pagar de duas formas ou mais', misto ? 'roxo' : '')}
+    ${misto ? '<span class="pequeno">Toque nas formas usadas. Deixe um valor em branco que o app completa o resto.</span>' : ''}
+    <div class="opcoes">${FORMAS.map((g) => botao('pag', g, formas.includes(g) ? 'on' : '', g)).join('')}</div>
+    ${misto ? FORMAS.filter((g) => formas.includes(g)).map((g) => campo('v_' + g, g + ' (R$)', 'text', `inputmode="decimal" placeholder="${esc(dica(g))}"`)).join('') : ''}
+    ${formas.includes('Fiado') ? campo('quem', 'Quem vai pagar depois? (só conhecidos)') + campo('quando', 'Vai pagar em que dia?', 'date') : ''}
     <div class="alerta centro" style="padding:0">${esc(aviso)}</div>
     <b class="centro" style="padding:0" id="resumo">${resumo()}</b>
     ${botao('vender', 'Vendi!', 'grande')}`;
@@ -155,15 +180,18 @@ const telas = {
     const mes = dia().slice(0, 7);
     const doMes = dados.vendas.filter((v) => v.data.startsWith(mes));
     const lucro = soma(dados.vendas, lucroDe);
+    // o que entrou no mês conta pela data em que o dinheiro chegou
+    const entradas = dados.vendas.flatMap((v) => pagsDe(v).map((x) => ({ ...x, taxa: x.taxa ?? (v.pagamentos ? 0 : v.taxa), dia: x.recebidoEm || (v.pagamentos ? v.data : v.recebidoEm || v.data) }))).filter((x) => x.dia.startsWith(mes));
     const pote = (n, p, c) => `<div class="card ${c}" style="padding:12px 4px"><b>${n}</b><small>${p * 100}%</small><b>${R(Math.max(0, lucro) * p)}</b></div>`;
     return `<h2>Quem vai me pagar</h2>
-    ${fiados().map((v) => `<div class="card"><div class="linha"><b>${esc(v.quem)}</b><b>${R(v.total)}</b></div>
+    ${fiados().map((v) => `<div class="card"><div class="linha"><b>${esc(v.quem)}</b><b>${R(devendo(v))}</b></div>
       <div class="alerta">${situacaoFiado(v) === 'atrasado' ? 'Passou do dia (' + br(v.quando) + ')' : situacaoFiado(v) === 'hoje' ? 'É hoje!' : 'Combinado pra ' + br(v.quando)}</div>
       <div class="msg">${esc(msgFiado(v))}</div><a class="zap" target="_blank" rel="noopener" href="${esc(zap(msgFiado(v)))}">Mandar no WhatsApp</a>
-      <div class="opcoes">${botao('receberD', 'Recebi em dinheiro', '', v.id)}${botao('receberP', 'Recebi no Pix', '', v.id)}</div></div>`).join('') || '<p>Ninguém está devendo. 🎉</p>'}
-    <div class="card destaque"><b>Meu lucro de verdade</b><b style="font-size:38px">${R(lucro)}</b><span class="pequeno">Camisas ${R(soma(dados.vendas.filter((v) => v.tipo === 'camisa'), lucroDe))} · Chaveiros ${R(soma(dados.vendas.filter((v) => v.tipo === 'chaveiro'), lucroDe))}<br>Neste mês: ${R(soma(doMes, lucroDe))}</span></div>
+      ${campo('r_' + v.id, 'Quanto recebi? (em branco = tudo)', 'text', `inputmode="decimal" placeholder="${R(devendo(v))}"`)}
+      <div class="opcoes">${FORMAS.slice(0, 4).map((g) => botao('receber', g, '', g + '|' + v.id)).join('')}</div></div>`).join('') || '<p>Ninguém está devendo. 🎉</p>'}
+    <div class="card destaque"><b>Meu lucro de verdade</b><b style="font-size:38px">${R(lucro)}</b><span class="pequeno">Camisas ${R(soma(dados.vendas, (v) => lucroTipo(v, 'camisa')))} · Chaveiros ${R(soma(dados.vendas, (v) => lucroTipo(v, 'chaveiro')))}<br>Neste mês: ${R(soma(doMes, lucroDe))}</span></div>
     <div class="potes">${pote('Guardar', 0.5, 'azul')}${pote('Reinvestir', 0.3, '')}${pote('Gastar', 0.2, 'amarelo')}</div>
-    <div class="card"><b>Entrou neste mês</b>${['Dinheiro', 'Pix', 'Débito', 'Crédito'].map((g) => `<div class="linha"><span>${g}</span><b>${R(soma(doMes.filter((v) => v.pag === g), (v) => v.total - v.taxa))}</b></div>`).join('')}<div class="linha"><span>Fiado a receber (total)</span><b>${R(soma(fiados(), (v) => v.total))}</b></div></div>
+    <div class="card"><b>Entrou neste mês</b>${['Dinheiro', 'Pix', 'Débito', 'Crédito'].map((g) => `<div class="linha"><span>${g}</span><b>${R(soma(entradas.filter((x) => x.como === g), (x) => x.valor - (x.taxa ?? 0)))}</b></div>`).join('')}<div class="linha"><span>Fiado a receber (total)</span><b>${R(soma(fiados(), devendo))}</b></div></div>
     ${acerto()}`;
   },
 
@@ -173,7 +201,7 @@ const telas = {
     <div class="card">${campo('recado', 'Recadinho', 'text', `maxlength="200" placeholder="${esc(cfg.recado)}"`)}${botao('salvarRecado', 'Enviar recadinho', 'roxo')}${cfg.recado ? botao('limparRecado', 'Tirar recadinho', 'mini') : ''}</div>
     <div class="card"><b>Figurinhas surpresa (${figs.length})</b>${campo('legenda', 'Nome ou frase (opcional)', 'text', 'maxlength="60"')}<label>Escolher imagens<input type="file" accept="image/*" multiple data-up="figurinhas"></label>
       ${figs.map((x) => `<div class="linha"><img class="mini-foto" src="${esc(x.foto)}" alt=""><span class="cresce">${esc(x.legenda)}</span>${botao('apagarFigurinha', 'Tirar', 'mini', x.id)}</div>`).join('')}</div>
-    <div class="card"><b>Vendas</b>${vendasOrd().slice(0, 40).map((v) => `<div class="linha"><span class="cresce pequeno">${br(v.data)} · ${esc(v.nome)} · ${v.pag}${v.quem ? ' (' + esc(v.quem) + ')' : ''}</span><b>${R(v.total)}</b>${botao('apagarVenda', '✕', 'mini', v.id)}</div>`).join('') || '<span>Nenhuma venda ainda.</span>'}</div>
+    <div class="card"><b>Vendas</b>${vendasOrd().slice(0, 40).map((v) => `<div class="linha"><span class="cresce pequeno">${br(v.data)} · ${esc(listaItens(v))} · ${esc(pagsDe(v).map((x) => pagsDe(v).length > 1 ? `${x.como} ${R(x.valor)}` : x.como).join(' + '))}${v.quem ? ' (' + esc(v.quem) + ')' : ''}</span><b>${R(v.total)}</b>${botao('apagarVenda', '✕', 'mini', v.id)}</div>`).join('') || '<span>Nenhuma venda ainda.</span>'}</div>
     <div class="card"><b>Ajustes</b>
       ${[['crianca', 'Nome dela'], ['irmao', 'Nome do irmão'], ['tio', 'Nome do tio dos chaveiros'], ['meta', 'Meta do dia (R$)'], ['taxaDebito', 'Taxa do débito (%)'], ['taxaCredito', 'Taxa do crédito (%)']].map(([k, r]) => `<label>${r}<input data-f="cfg_${k}" value="${esc(f['cfg_' + k] ?? cfg[k])}"></label>`).join('')}
       ${botao('salvarAjustes', 'Salvar ajustes', 'roxo')}</div>`;
@@ -182,7 +210,7 @@ const telas = {
 
 function acerto() {
   const meses = {};
-  dados.vendas.filter((v) => v.tipo === 'chaveiro').forEach((v) => { const m = v.data.slice(0, 7); meses[m] ??= { n: 0, total: 0 }; meses[m].n++; meses[m].total = cent(meses[m].total + v.custo); });
+  dados.vendas.forEach((v) => itensDe(v).filter((i) => i.tipo === 'chaveiro').forEach((i) => { const m = v.data.slice(0, 7); meses[m] ??= { n: 0, total: 0 }; meses[m].n += i.qtd; meses[m].total = cent(meses[m].total + i.custo * i.qtd); }));
   const linhas = Object.keys(meses).sort().map((m) => {
     const pago = dados.acertos.find((a) => a.id === m)?.valor || 0, falta = cent(meses[m].total - pago);
     if (falta <= 0 && m !== dia().slice(0, 7)) return '';
@@ -193,14 +221,36 @@ function acerto() {
   }).join('');
   return `<div class="card amarelo"><b>Acerto com o ${esc(nomeTio())}</b>${linhas || '<span>Nada a pagar.</span>'}</div>`;
 }
-function resumo() {
-  const p = dados.produtos.find((x) => x.id === sel);
-  if (!p) return '';
-  return `${esc(p.nome)}: ${R(p.preco - descontoAtual(p))} no ${pag}`;
+function itensSacola() {
+  return produtosOrd().filter((p) => sacola[p.id]).map((p) => ({ produtoId: p.id, nome: p.nome, tipo: p.tipo, custo: p.custo, preco: p.preco, qtd: sacola[p.id] }));
 }
-function descontoAtual(p) {
+function conta() {
+  const itens = itensSacola(), bruto = soma(itens, (i) => i.preco * i.qtd);
   const d = f.outro?.trim() ? num(f.outro) : desc;
-  return d > 0 ? Math.min(d, p.preco) : 0;
+  const desconto = d > 0 ? cent(Math.min(d, bruto)) : 0;
+  return { itens, bruto, desconto, total: cent(bruto - desconto) };
+}
+// divide o total entre as formas escolhidas; um campo em branco recebe o resto
+function divisao() {
+  const { total } = conta(), escolhidas = FORMAS.filter((g) => formas.includes(g));
+  if (escolhidas.length === 1) return { pags: [{ como: escolhidas[0], valor: total }], falta: 0, ok: true };
+  const brancos = escolhidas.filter((g) => !f['v_' + g]?.trim());
+  const digitado = soma(escolhidas.filter((g) => !brancos.includes(g)), (g) => num(f['v_' + g]) || 0);
+  const resto = cent(total - digitado);
+  const pags = escolhidas.map((g) => ({ como: g, valor: brancos.includes(g) ? (brancos.length === 1 ? resto : 0) : cent(num(f['v_' + g])) }));
+  const falta = cent(total - soma(pags, (x) => x.valor || 0));
+  return { pags, falta, ok: falta === 0 && pags.every((x) => x.valor > 0) };
+}
+function dica(g) {
+  const x = divisao().pags.find((p) => p.como === g);
+  return !f['v_' + g]?.trim() && x?.valor > 0 ? R(x.valor) : '';
+}
+function resumo() {
+  const c = conta();
+  if (!c.itens.length) return 'Toque no + pra colocar na sacola.';
+  const d = divisao(), n = c.itens.reduce((t, i) => t + i.qtd, 0);
+  const falta = !misto || d.ok ? '' : d.falta > 0 ? `<br>Falta dividir ${R(d.falta)}` : d.falta < 0 ? `<br>Passou ${R(-d.falta)}` : '<br>Coloque o valor de cada forma';
+  return `${n} ${n === 1 ? 'item' : 'itens'} · ${c.desconto ? `desconto ${R(c.desconto)} · ` : ''}Total ${R(c.total)}<span class="alerta">${falta}</span>`;
 }
 function precoSugerido() {
   const c = num(f.custo), passo = (f.tipo || 'camisa') === 'camisa' ? 5 : 1;
@@ -267,6 +317,7 @@ async function reduzir(arquivo, lado) {
 }
 
 // ---------- ações ----------
+const limparValores = () => { for (const g of FORMAS) delete f['v_' + g]; };
 const limparProduto = () => { for (const k of ['tipo', 'tam', 'nome', 'custo', 'preco', 'qtd', 'foto']) delete f[k]; };
 const acoes = {
   async entrar() {
@@ -277,24 +328,34 @@ const acoes = {
   ir(id) { aba = id; aviso = ''; editando = null; limparProduto(); window.scrollTo(0, 0); },
   som() { som = !som; localStorage.setItem('som', som ? 'sim' : 'nao'); },
   cat(id) { cat = id; },
-  sel(id) { sel = id; },
+  poe(id) { const p = dados.produtos.find((x) => x.id === id); if (p && (sacola[id] || 0) < p.qtd) sacola[id] = (sacola[id] || 0) + 1; aviso = ''; },
+  tira(id) { if (--sacola[id] < 1) delete sacola[id]; },
+  esvaziar() { sacola = {}; },
   desc(id) { desc = Number(id); f.outro = ''; },
-  pag(id) { pag = id; aviso = ''; },
+  misto() { misto = !misto; if (!misto) formas = formas.slice(0, 1); limparValores(); aviso = ''; },
+  pag(id) {
+    aviso = '';
+    if (!misto) formas = [id];
+    else if (!formas.includes(id)) formas = [...formas, id];
+    else if (formas.length > 1) { formas = formas.filter((g) => g !== id); delete f['v_' + id]; }
+  },
   vender() {
-    const p = dados.produtos.find((x) => x.id === sel);
-    if (!p || p.qtd < 1) return;
-    if (pag === 'Fiado' && (!f.quem?.trim() || !f.quando)) { aviso = 'Escreva o nome e escolha o dia do pagamento.'; return; }
-    const total = cent(p.preco - descontoAtual(p));
-    const taxa = cent(total * (pag === 'Débito' ? cfg.taxaDebito : pag === 'Crédito' ? cfg.taxaCredito : 0) / 100);
-    const venda = { produtoId: p.id, nome: p.nome, tipo: p.tipo, custo: p.custo, total, taxa, desconto: cent(p.preco - total), pag, quem: pag === 'Fiado' ? f.quem.trim() : '', quando: pag === 'Fiado' ? f.quando : '', data: dia(), criado: Date.now(), por: user.uid };
+    const c = conta(), d = divisao(), fiado = formas.includes('Fiado');
+    if (!c.itens.length) { aviso = 'Coloque algum item na sacola.'; return; }
+    if (misto && formas.length < 2) { aviso = 'Escolha pelo menos duas formas.'; return; }
+    if (!d.ok) { aviso = 'Os valores precisam somar ' + R(c.total) + '.'; return; }
+    if (fiado && (!f.quem?.trim() || !f.quando)) { aviso = 'Escreva o nome e escolha o dia do pagamento.'; return; }
+    const pagamentos = d.pags.map((x) => ({ ...x, taxa: taxaDe(x.como, x.valor) }));
+    const venda = { itens: c.itens, nome: listaItens({ itens: c.itens }), custo: soma(c.itens, (i) => i.custo * i.qtd), total: c.total, desconto: c.desconto, taxa: soma(pagamentos, (x) => x.taxa), pagamentos,
+      pag: fiado ? 'Fiado' : pagamentos.length > 1 ? 'Misto' : pagamentos[0].como, quem: fiado ? f.quem.trim() : '', quando: fiado ? f.quando : '', data: dia(), criado: Date.now(), por: user.uid };
     const lote = writeBatch(db);
-    const ref = doc(collection(db, 'vendas'));
-    lote.set(ref, venda);
-    lote.update(doc(db, 'produtos', p.id), { qtd: increment(-1) });
+    lote.set(doc(collection(db, 'vendas')), venda);
+    c.itens.forEach((i) => lote.update(doc(db, 'produtos', i.produtoId), { qtd: increment(-i.qtd) }));
     tocar(dados.vendas.length % 3);
     gravar(lote.commit());
-    desc = 0; aviso = ''; delete f.outro; delete f.quem; delete f.quando;
-    festejar(`${p.nome} por ${R(total)}`);
+    const n = c.itens.reduce((t, i) => t + i.qtd, 0);
+    sacola = {}; desc = 0; formas = ['Pix']; misto = false; aviso = ''; limparValores(); delete f.outro; delete f.quem; delete f.quando;
+    festejar(`${n === 1 ? c.itens[0].nome : n + ' itens'} por ${R(c.total)}`);
   },
   fechar() { $('#festa').innerHTML = ''; aba = 'inicio'; window.scrollTo(0, 0); },
   novo() { editando = editando === null ? '' : null; aviso = ''; limparProduto(); },
@@ -325,8 +386,7 @@ const acoes = {
   },
   entregue(id) { if (confirm('Marcar como entregue? Lembre de lançar a venda em Vender.')) gravar(updateDoc(doc(db, 'encomendas', id), { feito: true })); },
   apagarEncomenda(id) { if (confirm('Apagar encomenda?')) gravar(deleteDoc(doc(db, 'encomendas', id))); },
-  receberD(id) { receber(id, 'Dinheiro'); },
-  receberP(id) { receber(id, 'Pix'); },
+  receber(chave) { const [como, id] = chave.split('|'); receber(id, como); },
   pagarAcerto(m) {
     if (!pai || !confirm('Marcar este mês como pago?')) return;
     const total = soma(dados.vendas.filter((v) => v.tipo === 'chaveiro' && v.data.startsWith(m)), (v) => v.custo);
@@ -348,12 +408,23 @@ const acoes = {
     if (!v || !confirm(`Apagar a venda de ${v.nome}? O produto volta pro estoque.`)) return;
     const lote = writeBatch(db);
     lote.delete(doc(db, 'vendas', id));
-    if (dados.produtos.some((p) => p.id === v.produtoId)) lote.update(doc(db, 'produtos', v.produtoId), { qtd: increment(1) });
+    itensDe(v).filter((i) => dados.produtos.some((p) => p.id === i.produtoId)).forEach((i) => lote.update(doc(db, 'produtos', i.produtoId), { qtd: increment(i.qtd) }));
     gravar(lote.commit());
   }
 };
 function receber(id, como) {
-  if (confirm(`Já recebeu em ${como}?`)) gravar(updateDoc(doc(db, 'vendas', id), { pag: como, recebidoEm: dia() }));
+  const v = dados.vendas.find((x) => x.id === id);
+  if (!v) return;
+  const falta = devendo(v), digitado = f['r_' + id]?.trim();
+  const valor = digitado ? cent(num(digitado)) : falta;
+  if (!(valor > 0) || valor > falta) { alert('Escreva um valor até ' + R(falta) + '.'); return; }
+  if (!confirm(`Recebeu ${R(valor)} em ${como}?`)) return;
+  const antes = v.pagamentos || [{ como: 'Fiado', valor: v.total, taxa: 0 }];
+  const pagamentos = antes.filter((x) => x.como !== 'Fiado').concat({ como, valor, taxa: taxaDe(como, valor), recebidoEm: dia() });
+  const resta = cent(falta - valor);
+  if (resta > 0) pagamentos.push({ como: 'Fiado', valor: resta, taxa: 0 });
+  gravar(updateDoc(doc(db, 'vendas', id), { pagamentos, taxa: soma(pagamentos, (x) => x.taxa || 0), pag: resta > 0 ? 'Fiado' : pagamentos.length > 1 ? 'Misto' : como, recebidoEm: dia() }));
+  delete f['r_' + id];
 }
 
 document.addEventListener('click', async (e) => {
@@ -367,7 +438,10 @@ document.addEventListener('input', (e) => {
   if (!k) return;
   f[k] = e.target.value;
   if (k === 'custo') $('#sugestao').innerHTML = sugestao();
-  if (k === 'outro') $('#resumo').innerHTML = resumo();
+  if (k === 'outro' || k.startsWith('v_')) {
+    $('#resumo').innerHTML = resumo();
+    for (const g of FORMAS) { const el = $(`[data-f="v_${g}"]`); if (el) el.placeholder = dica(g); }
+  }
 });
 document.addEventListener('change', async (e) => {
   const tipo = e.target.dataset.up;

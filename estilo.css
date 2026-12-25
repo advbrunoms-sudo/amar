@@ -27,6 +27,7 @@ input[type=file]{height:auto;padding:10px;font-size:14px}
 .item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:#fff;color:#2c1a4a;border:3px solid #e6d8f5;padding:6px 12px;min-height:56px}
 .item.on{border-color:#c4206d;background:#ffe9f3}
 .item span.cresce{flex:1}
+.item button{min-width:46px}
 .mini-foto{width:44px;height:44px;border-radius:10px;object-fit:cover;background:#efe4fb;flex:none}
 .alerta{color:#a3165a;font-weight:800;font-size:14px}
 .pequeno{font-size:13px}
