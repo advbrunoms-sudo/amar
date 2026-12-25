@@ -1,5 +1,5 @@
 // Guarda o app no celular pra abrir sem sinal
-const CACHE = 'amar-v2';
+const CACHE = 'amar-v3';
 const SDK = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const ARQUIVOS = ['./', 'index.html', 'estilo.css', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   SDK + 'firebase-app.js', SDK + 'firebase-auth.js', SDK + 'firebase-firestore.js'];

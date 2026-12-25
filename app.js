@@ -26,6 +26,11 @@ let f = {}; // campos digitados
 let cat = 'camisa', sacola = {}, desc = 0, formas = ['Pix'], misto = false, editando = null, aviso = '';
 let som = localStorage.getItem('som') !== 'nao';
 
+let pendente = null; // cobrança no cartão esperando a confirmação dela
+const CHAVE = 'cobranca';
+const guardada = () => { try { return JSON.parse(localStorage.getItem(CHAVE)); } catch { return null; } };
+const guardar = () => { try { pendente ? localStorage.setItem(CHAVE, JSON.stringify(pendente)) : localStorage.removeItem(CHAVE); } catch { /* sem armazenamento */ } };
+
 // ---------- utilidades ----------
 const $ = (s) => document.querySelector(s);
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -62,6 +67,10 @@ onAuthStateChanged(auth, (u) => {
   user = u;
   pai = !!u && Object.hasOwn(PAIS, u.uid);
   if (u && (pai || u.uid === FILHA)) ouvir();
+  const g = u && guardada();
+  pendente = g && g.uid === u.uid ? g : null;
+  if (pendente) { ({ sacola, desc, formas, misto } = pendente); f = { ...pendente.f }; aba = 'vender'; }
+  if (location.search) history.replaceState(null, '', location.pathname);
   render();
 });
 function ouvir() {
@@ -121,6 +130,7 @@ const telas = {
   },
 
   vender() {
+    if (pendente) return telaCobranca();
     for (const id of Object.keys(sacola)) {
       const p = dados.produtos.find((x) => x.id === id);
       sacola[id] = Math.min(sacola[id], p?.qtd ?? 0);
@@ -144,7 +154,7 @@ const telas = {
     ${formas.includes('Fiado') ? campo('quem', 'Quem vai pagar depois? (só conhecidos)') + campo('quando', 'Vai pagar em que dia?', 'date') : ''}
     <div class="alerta centro" style="padding:0">${esc(aviso)}</div>
     <b class="centro" style="padding:0" id="resumo">${resumo()}</b>
-    ${botao('vender', 'Vendi!', 'grande')}`;
+    ${temCartao() ? `${botao('cobrar', 'Cobrar na InfinitePay', 'grande')}${botao('vender', 'Registrar sem abrir a InfinitePay', 'mini')}` : botao('vender', 'Vendi!', 'grande')}`;
   },
 
   produtos() {
@@ -245,6 +255,33 @@ function dica(g) {
   const x = divisao().pags.find((p) => p.como === g);
   return !f['v_' + g]?.trim() && x?.valor > 0 ? R(x.valor) : '';
 }
+const temCartao = () => formas.includes('Débito') || formas.includes('Crédito');
+const partesCartao = () => divisao().pags.filter((x) => x.como === 'Débito' || x.como === 'Crédito');
+function telaCobranca() {
+  return `<h2>Cobrança no cartão</h2>
+  <div class="card azul"><b>${esc(listaItens({ itens: conta().itens }))}</b><span>Total da venda: ${R(conta().total)}</span></div>
+  ${partesCartao().map((x) => `<div class="card"><div class="linha"><b>${x.como}</b><b style="font-size:24px">${R(x.valor)}</b></div>${botao('abrirTap', 'Abrir InfinitePay', 'roxo', x.como)}</div>`).join('')}
+  <h2>Passou no cartão?</h2>
+  ${botao('passou', 'Passou! Registrar venda', 'grande')}
+  ${botao('naoPassou', 'Não passou / voltar', '')}
+  <div class="alerta centro" style="padding:0">${esc(aviso)}</div>`;
+}
+// link oficial do InfiniteTap: o valor vai em centavos
+function abrirInfinitePay(como, valor) {
+  const q = new URLSearchParams({ amount: Math.round(valor * 100), payment_method: como === 'Débito' ? 'debit' : 'credit', order_id: pendente.id, result_url: location.origin + location.pathname, app_client_referrer: 'amar' });
+  if (como === 'Crédito') q.set('installments', 1);
+  if (/iPhone|iPad/.test(navigator.userAgent)) q.set('af_force_deeplink', 'true');
+  location.href = 'infinitepaydash://infinitetap-app?' + q;
+}
+// confere sacola, valores e fiado antes de cobrar ou registrar
+function conferir() {
+  const c = conta(), d = divisao();
+  if (!c.itens.length) return 'Coloque algum item na sacola.';
+  if (misto && formas.length < 2) return 'Escolha pelo menos duas formas.';
+  if (!d.ok) return 'Os valores precisam somar ' + R(c.total) + '.';
+  if (formas.includes('Fiado') && (!f.quem?.trim() || !f.quando)) return 'Escreva o nome e escolha o dia do pagamento.';
+  return '';
+}
 function resumo() {
   const c = conta();
   if (!c.itens.length) return 'Toque no + pra colocar na sacola.';
@@ -339,12 +376,28 @@ const acoes = {
     else if (!formas.includes(id)) formas = [...formas, id];
     else if (formas.length > 1) { formas = formas.filter((g) => g !== id); delete f['v_' + id]; }
   },
+  cobrar() {
+    aviso = conferir();
+    if (aviso) return;
+    const partes = partesCartao();
+    if (partes.some((x) => x.valor < 1)) { aviso = 'No cartão o mínimo é R$ 1,00.'; return; }
+    pendente = { id: String(Date.now()), uid: user.uid, sacola: { ...sacola }, desc, formas: [...formas], misto, f: Object.fromEntries(Object.entries(f).filter(([k]) => ['outro', 'quem', 'quando'].includes(k) || k.startsWith('v_'))) };
+    guardar(); window.scrollTo(0, 0);
+    if (partes.length === 1) abrirInfinitePay(partes[0].como, partes[0].valor);
+  },
+  abrirTap(como) { abrirInfinitePay(como, partesCartao().find((x) => x.como === como).valor); },
+  passou() {
+    // se outra janela já registrou esta cobrança, não lança de novo
+    const g = guardada();
+    if (g === null || g.id !== pendente.id) { pendente = null; sacola = {}; aviso = ''; aba = 'inicio'; alert('Essa venda já foi registrada.'); return; }
+    acoes.vender();
+  },
+  naoPassou() { pendente = null; guardar(); aviso = ''; },
   vender() {
+    aviso = conferir();
+    if (aviso) return;
     const c = conta(), d = divisao(), fiado = formas.includes('Fiado');
-    if (!c.itens.length) { aviso = 'Coloque algum item na sacola.'; return; }
-    if (misto && formas.length < 2) { aviso = 'Escolha pelo menos duas formas.'; return; }
-    if (!d.ok) { aviso = 'Os valores precisam somar ' + R(c.total) + '.'; return; }
-    if (fiado && (!f.quem?.trim() || !f.quando)) { aviso = 'Escreva o nome e escolha o dia do pagamento.'; return; }
+    if (pendente) { pendente = null; guardar(); }
     const pagamentos = d.pags.map((x) => ({ ...x, taxa: taxaDe(x.como, x.valor) }));
     const venda = { itens: c.itens, nome: listaItens({ itens: c.itens }), custo: soma(c.itens, (i) => i.custo * i.qtd), total: c.total, desconto: c.desconto, taxa: soma(pagamentos, (x) => x.taxa), pagamentos,
       pag: fiado ? 'Fiado' : pagamentos.length > 1 ? 'Misto' : pagamentos[0].como, quem: fiado ? f.quem.trim() : '', quando: fiado ? f.quando : '', data: dia(), criado: Date.now(), por: user.uid };
