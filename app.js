@@ -167,7 +167,7 @@ const telas = {
     ${editando === null ? '' : `<div class="card">
       <div class="opcoes">${botao('tipo', 'Camisa', tipo === 'camisa' ? 'on' : '', 'camisa')}${botao('tipo', 'Chaveiro', tipo === 'chaveiro' ? 'on' : '', 'chaveiro')}</div>
       ${campo('nome', 'Nome (ex.: Camisa polvo)', 'text', 'maxlength="60"')}
-      ${tipo === 'camisa' ? `<div class="opcoes">${['P', 'M', 'G'].map((t) => botao('tam', t, (f.tam || 'M') === t ? 'on' : '', t)).join('')}</div>` : ''}
+      ${tipo === 'camisa' ? `<div class="opcoes">${['P', 'M', 'G', 'GG'].map((t) => botao('tam', t, (f.tam || 'M') === t ? 'on' : '', t)).join('')}</div>` : ''}
       ${campo('custo', tipo === 'camisa' ? 'Custo: camisa + tinta (R$)' : 'Quanto pagar ao ' + esc(nomeTio()) + ' (R$)', 'text', 'inputmode="decimal"')}
       <div id="sugestao">${sugestao()}</div>
       ${campo('preco', 'Preço de venda (R$)', 'text', 'inputmode="decimal"')}
@@ -307,7 +307,7 @@ function render() {
   if (!pai && user.uid !== FILHA) { app.innerHTML = `<main><p>Esta conta não tem acesso.</p>${botao('sair', 'Sair')}</main>`; return; }
   const ativo = document.activeElement, id = ativo?.dataset?.f, pos = ativo?.selectionStart;
   const abas = [['inicio', 'Início'], ['vender', 'Vender'], ['produtos', 'Produtos'], ['cofrinho', 'Cofrinho'], ...(pai ? [['pais', 'Pais']] : [])];
-  const ola = pai ? 'Olá, ' + PAIS[user.uid] + '!' : 'Oi' + (cfg.crianca ? ', ' + esc(cfg.crianca) : '') + '!';
+  const ola = pai ? 'Olá, ' + PAIS[user.uid] + '!' : 'Olá' + (cfg.crianca ? ', ' + esc(cfg.crianca) : '') + '!';
   app.innerHTML = `<header><img src="icon-192.png" alt="a.MAR"><div><h1>${ola}</h1><small>${navigator.onLine ? 'Sua lojinha na praia' : 'Sem sinal: guardando no celular'}</small></div>
     <button class="mini" data-a="som" aria-label="${som ? 'Desligar som' : 'Ligar som'}">${som ? '🔊' : '🔇'}</button><button class="mini" data-a="sair">Sair</button></header>
     <main>${aviso && aba !== 'vender' && editando === null ? `<div class="alerta">${esc(aviso)}</div>` : ''}${telas[aba]()}</main>
