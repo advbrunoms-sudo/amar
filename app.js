@@ -26,6 +26,7 @@ let f = {}; // campos digitados
 let cat = 'camisa', sacola = {}, desc = 0, formas = ['Pix'], misto = false, editando = null, aviso = '';
 let som = localStorage.getItem('som') !== 'nao';
 
+let esperando = 0; // vendas guardadas no celular que ainda não subiram
 let pendente = null; // cobrança no cartão esperando a confirmação dela
 const CHAVE = 'cobranca';
 const guardada = () => { try { return JSON.parse(localStorage.getItem(CHAVE)); } catch { return null; } };
@@ -76,7 +77,11 @@ onAuthStateChanged(auth, (u) => {
 function ouvir() {
   const erro = (e) => { console.error(e); aviso = 'Sem permissão para ler os dados. Confira as regras no Firebase.'; render(); };
   for (const nome of Object.keys(dados)) {
-    unsubs.push(onSnapshot(collection(db, nome), (s) => { dados[nome] = s.docs.map((d) => ({ ...d.data(), id: d.id })); render(); }, erro));
+    unsubs.push(onSnapshot(collection(db, nome), { includeMetadataChanges: true }, (s) => {
+      dados[nome] = s.docs.map((d) => ({ ...d.data(), id: d.id }));
+      if (nome === 'vendas') esperando = s.docs.filter((d) => d.metadata?.hasPendingWrites).length;
+      render();
+    }, erro));
   }
   unsubs.push(onSnapshot(doc(db, 'config', 'geral'), (s) => { cfg = { ...PADRAO, ...(s.data() || {}) }; render(); }, erro));
 }
@@ -308,7 +313,7 @@ function render() {
   const ativo = document.activeElement, id = ativo?.dataset?.f, pos = ativo?.selectionStart;
   const abas = [['inicio', 'Início'], ['vender', 'Vender'], ['produtos', 'Produtos'], ['cofrinho', 'Cofrinho'], ...(pai ? [['pais', 'Pais']] : [])];
   const ola = pai ? 'Olá, ' + PAIS[user.uid] + '!' : 'Olá' + (cfg.crianca ? ', ' + esc(cfg.crianca) : '') + '!';
-  app.innerHTML = `<header><img src="icon-192.png" alt="a.MAR"><div><h1>${ola}</h1><small>${navigator.onLine ? 'Sua lojinha na praia' : 'Sem sinal: guardando no celular'}</small></div>
+  app.innerHTML = `<header><img src="icon-192.png" alt="a.MAR"><div><h1>${ola}</h1><small>${esperando ? `☁️ ${esperando} ${esperando === 1 ? 'venda esperando' : 'vendas esperando'} internet` : navigator.onLine ? 'Sua lojinha na praia' : 'Sem sinal: guardando no celular'}</small></div>
     <button class="mini" data-a="som" aria-label="${som ? 'Desligar som' : 'Ligar som'}">${som ? '🔊' : '🔇'}</button><button class="mini" data-a="sair">Sair</button></header>
     <main>${aviso && aba !== 'vender' && editando === null ? `<div class="alerta">${esc(aviso)}</div>` : ''}${telas[aba]()}</main>
     <nav aria-label="Telas">${abas.map(([k, n]) => botao('ir', n, aba === k ? 'on' : '', k)).join('')}</nav>`;
@@ -361,7 +366,10 @@ const acoes = {
     try { aviso = ''; await signInWithEmailAndPassword(auth, (f.email || '').trim(), f.senha || ''); f = {}; }
     catch { aviso = 'E-mail ou senha não conferem (ou sem internet).'; render(); }
   },
-  sair() { if (confirm('Sair da conta?')) { aviso = ''; signOut(auth); } },
+  sair() {
+    if (!navigator.onLine) { alert('Sem internet não dá pra sair, senão você não consegue entrar de novo.'); return; }
+    if (confirm('Sair da conta?')) { aviso = ''; signOut(auth); }
+  },
   ir(id) { aba = id; aviso = ''; editando = null; limparProduto(); window.scrollTo(0, 0); },
   som() { som = !som; localStorage.setItem('som', som ? 'sim' : 'nao'); },
   cat(id) { cat = id; },
@@ -379,6 +387,7 @@ const acoes = {
   cobrar() {
     aviso = conferir();
     if (aviso) return;
+    if (!navigator.onLine) { aviso = 'Sem internet o cartão não passa. Receba em Dinheiro ou Fiado.'; return; }
     const partes = partesCartao();
     if (partes.some((x) => x.valor < 1)) { aviso = 'No cartão o mínimo é R$ 1,00.'; return; }
     pendente = { id: String(Date.now()), uid: user.uid, sacola: { ...sacola }, desc, formas: [...formas], misto, f: Object.fromEntries(Object.entries(f).filter(([k]) => ['outro', 'quem', 'quando'].includes(k) || k.startsWith('v_'))) };
@@ -512,3 +521,4 @@ document.addEventListener('change', async (e) => {
 window.addEventListener('online', render);
 window.addEventListener('offline', render);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+navigator.storage?.persist?.(); // pede pro celular não apagar o que está guardado
